@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Focus timer</title>
+<meta name="claude:search" content="A single-page focus timer for tracking how long you work on a user story, bug or task. Start, stop and reset a clock that ticks every second, shown over a slowly turning 3D crystal with a ring of second ticks and drifting particles. Finished sessions are listed below with their task name and duration. Similar to a stopwatch or pomodoro-style deep work tracker.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@300;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f6f5,#0c1917);--panel:light-dark(#ffffff,#12241f);--ink:light-dark(#10201c,#e8f1ee);--mute:light-dark(#5b6d68,#8fa7a0);--line:light-dark(#d9e2df,#1f3a33);--acc:#ff5a3c;--sup:light-dark(#127a68,#4fd1b5)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Sora,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:20px 16px 48px}
+header{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:end;justify-content:space-between}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0;font-weight:700;letter-spacing:-.02em}
+label{display:block;font-size:14px;color:var(--mute);margin-bottom:6px}
+.task{flex:1 1 320px;max-width:520px}
+input{width:100%;font:16px Sora,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-height:48px}
+input:focus-visible,button:focus-visible{outline:3px solid var(--sup);outline-offset:2px}
+.stage{position:relative;height:clamp(380px,62vh,640px);margin:20px -16px 0;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.readout{position:absolute;inset:0;display:grid;place-content:center;text-align:center;pointer-events:none}
+#time{font-size:clamp(52px,11vw,112px);font-weight:300;font-variant-numeric:tabular-nums;line-height:1;letter-spacing:-.02em;text-shadow:0 2px 24px var(--bg)}
+#state{margin-top:10px;font-size:15px;color:var(--mute)}
+#state.on{color:var(--acc)}
+.ctrls{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;margin-top:8px}
+button{font:600 16px Sora,sans-serif;min-height:52px;min-width:132px;padding:0 26px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;transition:transform .15s}
+button:hover{transform:translateY(-2px)}
+button:disabled{opacity:.4;cursor:default;transform:none}
+#go{background:var(--acc);border-color:var(--acc);color:#fff}
+.keys{text-align:center;font-size:13px;color:var(--mute);margin:12px 0 0}
+section{margin-top:40px;border-top:1px solid var(--line);padding-top:20px}
+h2{font-size:22px;margin:0 0 4px}
+.sum{display:flex;flex-wrap:wrap;gap:8px 32px;margin:8px 0 16px}
+.sum b{display:block;font-size:30px;font-weight:500;font-variant-numeric:tabular-nums}
+.sum span{font-size:14px;color:var(--mute)}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}
+li .t{flex:1;overflow-wrap:anywhere}
+li .d{font-variant-numeric:tabular-nums;font-weight:500}
+li .w{font-size:13px;color:var(--mute);width:5.5em;text-align:end}
+li .bar{height:6px;border-radius:3px;background:var(--sup);flex:none}
+.empty{color:var(--mute)}
+#clear{min-height:44px;min-width:0;font-size:14px;padding:0 18px;margin-top:16px}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Focus timer</h1>
+    <div class="task">
+      <label for="task">What are you working on?</label>
+      <input id="task" placeholder="e.g. Bug 482: login fails on Safari" autocomplete="off">
+    </div>
+  </header>
+
+  <div class="stage">
+    <canvas id="gl"></canvas>
+    <div class="readout">
+      <div id="time">00:00:00</div>
+      <div id="state">Ready</div>
+    </div>
+  </div>
+
+  <div class="ctrls">
+    <button id="go">Start</button>
+    <button id="stop" disabled>Stop</button>
+    <button id="reset" disabled>Reset</button>
+  </div>
+  <p class="keys">Space to start or stop, R to reset. Reset saves the session to the list below.</p>
+
+  <section>
+    <h2>Today's sessions</h2>
+    <div class="sum"><div><b id="total">0m</b><span>focused today</span></div><div><b id="count">0</b><span>sessions</span></div><div><b id="longest">0m</b><span>longest stretch</span></div></div>
+    <ul id="log"></ul>
+    <button id="clear">Clear list</button>
+  </section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const KEY = 'focus-timer-v1';
+
+// We keep start time as a timestamp, not a counter, so the clock stays right
+// even if the tab sleeps or the page reloads.
+let S = {acc: 0, startedAt: null, task: '', log: []};
+try { Object.assign(S, JSON.parse(localStorage.getItem(KEY)) || {}); } catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
+
+const running = () => S.startedAt !== null;
+const elapsed = () => S.acc + (running() ? Date.now() - S.startedAt : 0);
+const pad = n => String(n).padStart(2, '0');
+const hms = ms => { const s = Math.floor(ms / 1000); return pad(Math.floor(s / 3600)) + ':' + pad(Math.floor(s / 60) % 60) + ':' + pad(s % 60); };
+const short = ms => { const m = Math.round(ms / 60000); return m < 60 ? m + 'm' : Math.floor(m / 60) + 'h ' + (m % 60) + 'm'; };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); };
+
+function start() { if (!running()) { S.startedAt = Date.now(); save(); ui(); } }
+function stop() { if (running()) { S.acc = elapsed(); S.startedAt = null; save(); ui(); } }
+function toggle() { running() ? stop() : start(); }
+function reset() {
+  const ms = elapsed();
+  // Only keep sessions of a second or more, so a stray click does not add noise.
+  if (ms >= 1000) S.log.unshift({task: $('task').value.trim() || 'Untitled task', ms, at: Date.now(), day: today()});
+  S.acc = 0; S.startedAt = null; save(); ui(); list();
+}
+
+function ui() {
+  const on = running(), has = elapsed() > 0;
+  $('go').textContent = on ? 'Running' : has ? 'Resume' : 'Start';
+  $('go').disabled = on;
+  $('stop').disabled = !on;
+  $('reset').disabled = !has;
+  $('state').textContent = on ? 'Focusing' : has ? 'Stopped' : 'Ready';
+  $('state').className = on ? 'on' : '';
+}
+
+function list() {
+  const day = S.log.filter(x => x.day === today());
+  const max = Math.max(1, ...day.map(x => x.ms));
+  $('total').textContent = short(day.reduce((a, x) => a + x.ms, 0));
+  $('count').textContent = day.length;
+  $('longest').textContent = short(day.length ? max : 0);
+  $('log').innerHTML = day.length ? day.map(x =>
+    `<li><span class="t">${esc(x.task)}</span><span class="bar" style="width:${Math.max(4, x.ms / max * 120)}px"></span><span class="d">${hms(x.ms)}</span><span class="w">${new Date(x.at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</span></li>`
+  ).join('') : '<li class="empty">No sessions yet today. Press Start and get going.</li>';
+  $('clear').hidden = !day.length;
+}
+
+$('go').onclick = start;
+$('stop').onclick = stop;
+$('reset').onclick = reset;
+$('clear').onclick = () => { S.log = S.log.filter(x => x.day !== today()); save(); list(); };
+$('task').value = S.task;
+$('task').oninput = e => { S.task = e.target.value; save(); };
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.code === 'Space') { e.preventDefault(); toggle(); }
+  if (e.key === 'r' || e.key === 'R') reset();
+});
+ui(); list();
+
+// ---------- 3D scene ----------
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const canvas = $('gl');
+let tick = () => { $('time').textContent = hms(elapsed()); };
+
+if (window.THREE) {
+  const R = new THREE.WebGLRenderer({canvas, antialias: true, alpha: true});
+  R.setPixelRatio(Math.min(devicePixelRatio, 2));
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+  cam.position.set(0, 0, 9);
+
+  const ACC = new THREE.Color('#ff5a3c'), SUP = new THREE.Color('#4fd1b5');
+  scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+  const key = new THREE.PointLight(0xff8a70, 1.6, 30); key.position.set(4, 3, 6); scene.add(key);
+  const rim = new THREE.PointLight(0x4fd1b5, 1.2, 30); rim.position.set(-5, -3, 2); scene.add(rim);
+
+  // The crystal in the middle. It spins faster and glows while you focus.
+  const core = new THREE.Group(); scene.add(core);
+  const gem = new THREE.Mesh(new THREE.IcosahedronGeometry(1.15, 0),
+    new THREE.MeshStandardMaterial({color: 0x1b3a33, emissive: ACC, emissiveIntensity: 0.15, flatShading: true, metalness: 0.4, roughness: 0.35, transparent: true, opacity: 0.55}));
+  const cage = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(1.6, 1)),
+    new THREE.LineBasicMaterial({color: SUP, transparent: true, opacity: 0.35}));
+  core.add(gem, cage);
+
+  // 60 ticks around the clock face, one per second.
+  const ticks = [];
+  const tg = new THREE.BoxGeometry(0.05, 0.22, 0.05);
+  for (let i = 0; i < 60; i++) {
+    const m = new THREE.Mesh(tg, new THREE.MeshBasicMaterial({color: SUP, transparent: true, opacity: 0.25}));
+    const a = Math.PI / 2 - i / 60 * Math.PI * 2;
+    m.position.set(Math.cos(a) * 2.75, Math.sin(a) * 2.75, 0);
+    m.rotation.z = a - Math.PI / 2;
+    if (i % 5 === 0) m.scale.set(1.4, 1.7, 1.4);
+    scene.add(m); ticks.push(m);
+  }
+
+  // Outer arc shows the minutes in the current hour.
+  const arcMat = new THREE.MeshBasicMaterial({color: ACC});
+  let arc = null, arcMin = -1;
+  const setArc = min => {
+    if (min === arcMin) return; arcMin = min;
+    if (arc) { scene.remove(arc); arc.geometry.dispose(); }
+    const len = Math.max(0.001, (min % 60) / 60) * Math.PI * 2;
+    arc = new THREE.Mesh(new THREE.TorusGeometry(3.15, 0.035, 8, 160, len), arcMat);
+    arc.rotation.z = -Math.PI / 2; arc.scale.x = -1; // start at 12 and go clockwise
+    scene.add(arc);
+  };
+  const track = new THREE.Mesh(new THREE.TorusGeometry(3.15, 0.012, 6, 160), new THREE.MeshBasicMaterial({color: SUP, transparent: true, opacity: 0.18}));
+  scene.add(track);
+
+  // A cloud of dust drifting around everything.
+  const N = 900, pos = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const r = 3.6 + Math.random() * 4, t = Math.random() * Math.PI * 2, p = Math.acos(2 * Math.random() - 1);
+    pos.set([r * Math.sin(p) * Math.cos(t), r * Math.sin(p) * Math.sin(t) * 0.6, r * Math.cos(p) - 2], i * 3);
+  }
+  const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const dust = new THREE.Points(pg, new THREE.PointsMaterial({color: SUP, size: 0.04, transparent: true, opacity: 0.7}));
+  scene.add(dust);
+
+  const resize = () => { const w = canvas.clientWidth, h = canvas.clientHeight; R.setSize(w, h, false); cam.aspect = w / h; cam.fov = w < 600 ? 62 : 45; cam.updateProjectionMatrix(); };
+  const ro = new ResizeObserver(resize); ro.observe(canvas);
+
+  let mx = 0, my = 0, spin = 0.2, glow = 0.15;
+  addEventListener('pointermove', e => { mx = e.clientX / innerWidth - 0.5; my = e.clientY / innerHeight - 0.5; });
+
+  const clock = new THREE.Clock();
+  tick = () => {
+    const ms = elapsed(), on = running(), dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime;
+    $('time').textContent = hms(ms);
+    const sec = Math.floor(ms / 1000) % 60, frac = (ms % 1000) / 1000;
+    ticks.forEach((m, i) => {
+      const lit = ms > 0 && i <= sec;
+      m.material.color.copy(i === sec && on ? ACC : SUP);
+      m.material.opacity = i === sec && on ? 1 - frac * 0.5 : lit ? 0.85 : 0.2;
+    });
+    setArc(Math.floor(ms / 60000));
+    spin += ((on ? 1.1 : 0.18) - spin) * dt * 2;
+    glow += ((on ? 0.55 + Math.sin(t * 2.4) * 0.15 : 0.12) - glow) * dt * 3;
+    if (!still) {
+      core.rotation.y += spin * dt; core.rotation.x += spin * dt * 0.4;
+      cage.rotation.y -= spin * dt * 0.6;
+      dust.rotation.y += spin * dt * 0.08;
+      cam.position.x += (mx * 1.4 - cam.position.x) * dt * 2;
+      cam.position.y += (-my * 1.0 - cam.position.y) * dt * 2;
+    }
+    gem.material.emissiveIntensity = glow;
+    const pulse = on && !still ? 1 + Math.max(0, 1 - frac * 4) * 0.06 : 1;
+    core.scale.setScalar(pulse);
+    cam.lookAt(0, 0, 0);
+    R.render(scene, cam);
+  };
+}
+
+(function loop() { tick(); requestAnimationFrame(loop); })();
+}
+</script>
+</body>
+</html>
